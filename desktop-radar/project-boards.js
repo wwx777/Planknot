@@ -56,6 +56,7 @@ function syncApplicationFields(){
   const application=!isBoard&&isApplicationProject(f.elements.project.value);
   section.classList.toggle('hidden',!application);
   section.querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=!application);
+  if(typeof syncTemplateFields==='function')syncTemplateFields();
 }
 function prepareForm(){
   const f=document.querySelector('#task-form');f.reset();window.todoDueEditorLoad('');
@@ -71,6 +72,7 @@ function prepareForm(){
 }
 function openProject(id){
   const b=tasks.find(t=>t.id===id&&t.kind==='board');if(!b)return;
+  if(activeProject!==id)projectView=b.template?.layout==='table'?'table':'board';
   closeInspector();activeProject=id;projectFilter='all';activeCat='全部';smart='';page='tasks';
   document.body.classList.remove('cal-mode','settings-mode','focus-mode');document.body.classList.add('project-mode');
   document.querySelector('#search').value='';render();
@@ -90,18 +92,20 @@ function renderProjects(){
   const q=document.querySelector('#search').value.trim().toLowerCase();
   const rows=all.filter(t=>(!q||[t.title,t.detail,t.contact,t.stage,t.reply,t.followUp,t.endReason,interviewSummary(t),t.id].join(' ').toLowerCase().includes(q))&&(projectFilter==='all'||(projectFilter==='waiting'&&isWaiting(t))||(projectFilter==='action'&&!isEnded(t)&&!isWaiting(t))||(projectFilter==='interview'&&!isEnded(t)&&t.stage==='面试中')||(projectFilter==='ended'&&isEnded(t))));
   const application=isApplicationBoard(b);
+  if(b.template){renderTemplateBoard(b,all);return}
+  if(!application){renderGenericProject(b,all);return}
   panel.innerHTML='<div class="project-toolbar"><button id="project-back">← 总看板</button><a href="'+esc(sourceHref(b.source))+'">打开主记录 ↗</a><span class="spacer"></span><button id="project-gpt">复制给 GPT 的更新指令</button><button class="primary" id="project-add">＋ '+(application?'添加申请':'添加事项')+'</button></div><p class="project-intro">'+esc(b.detail)+'</p><div class="project-stats">'+[
     [all.length,application?'申请条目':'子事项'],[applied.length,'有投递记录'],[waiting.length,'记录为等待回复'],[interviews.length,'面试进行中']
   ].map(([n,label])=>'<div class="project-stat"><span>'+label+'</span><b>'+n+'</b></div>').join('')+'</div><div class="project-callout">'+(application?'回复状态以最近实际查收为准；修改看板不会刷新回复核对时间。未查收的申请会标记「待查收」。':'子事项的进度独立记录；完成其中一项不会自动完成整个板块。')+'</div><div class="project-toolbar"><div class="project-filters">'+[['all','全部'],['waiting','等待回复'],['action','需要行动'],['interview','面试中'],['ended','已结束']].map(([key,label])=>'<button data-project-filter="'+key+'" class="'+(projectFilter===key?'active':'')+'">'+label+'</button>').join('')+'</div><span class="spacer"></span><button id="project-view">'+(projectView==='board'?'切换表格':'切换阶段看板')+'</button><span class="project-switch-label">'+rows.length+' 项 · 修订 '+storeRevision+'</span></div><div id="project-content"></div>';
   const content=document.querySelector('#project-content');
   if(!all.length)content.innerHTML='<div class="project-empty"><b>这个板块还没有具体条目</b>添加一个已确认的目标，或复制更新指令给 GPT，从主记录整理。<br>没有来源的学校、导师、投递和截止日期会保持待核实。</div>';
   else if(!rows.length)content.innerHTML='<div class="project-empty">当前筛选下没有条目</div>';
-  else if(projectView==='table')content.innerHTML='<div class="project-table-wrap"><table class="project-table"><thead><tr><th>机构 / 岗位</th><th>阶段</th><th>投递时间</th><th>回复情况</th><th>面试安排</th><th>下一步 / 跟进</th></tr></thead><tbody>'+rows.map(t=>'<tr data-task="'+esc(t.id)+'"><td><b>'+esc(t.title)+'</b><small>'+esc(t.contact||'联系人未记录')+'</small></td><td class="stage"><div data-mail-status="'+esc(t.id)+'">'+mailTrackingLabel(t)+'</div>'+esc(t.stage||t.lane)+'</td><td>'+esc(t.submittedAt||'未记录')+'</td><td>'+esc(replyLabel(t))+'<small>查收：'+esc(t.replyCheckedAt||'未记录')+'</small></td><td>'+esc(interviewSummary(t)||'未记录')+'</td><td>'+esc(t.followUp||t.detail||'待补充')+'<small>截止：'+esc(t.due||'未设置')+'</small>'+prepNoteLink(t)+'</td></tr>').join('')+'</tbody></table></div>';
+  else if(projectView==='table')content.innerHTML='<div class="project-table-wrap"><table class="project-table"><thead><tr><th>机构 / 岗位</th><th>阶段</th><th>投递时间</th><th>回复情况</th><th>面试安排</th><th>下一步 / 跟进</th></tr></thead><tbody>'+rows.map(t=>'<tr data-task="'+esc(t.id)+'"><td><b>'+esc(t.title)+'</b><small>'+esc(t.contact||'联系人未记录')+'</small></td><td class="stage">'+esc(t.stage||t.lane)+'</td><td>'+esc(t.submittedAt||'未记录')+'</td><td>'+esc(replyLabel(t))+'<small>查收：'+esc(t.replyCheckedAt||'未记录')+'</small></td><td>'+esc(interviewSummary(t)||'未记录')+'</td><td>'+esc(t.followUp||t.detail||'待补充')+'<small>截止：'+esc(t.due||'未设置')+'</small>'+prepNoteLink(t)+'</td></tr>').join('')+'</tbody></table></div>';
   else {
     const groups=application?applicationStages:lanes;
     const stage=t=>application?(t.stage||'待核实'):t.lane;
     const visibleGroups=groups.filter(g=>rows.some(t=>stage(t)===g));
-    content.innerHTML='<div class="project-lanes">'+visibleGroups.map(g=>{const group=rows.filter(t=>stage(t)===g);return '<section class="lane"><div class="lane-head"><span class="lane-dot"></span><b>'+g+'</b><span>'+group.length+'</span></div>'+group.map(t=>'<article class="task '+(t.completed?'completed':'')+'" data-task="'+esc(t.id)+'"><h3>'+esc(t.title)+'</h3><p>'+esc(t.followUp||t.detail)+'</p><div class="application-meta"><div data-mail-status="'+esc(t.id)+'">'+mailTrackingLabel(t)+'</div><strong>'+esc(replyLabel(t))+'</strong><br>投递：'+esc(t.submittedAt||'未记录')+'<br>查收：'+esc(t.replyCheckedAt||'未记录')+'<br>'+esc(t.contact||'联系人未记录')+(interviewSummary(t)?'<br><strong>'+esc(interviewSummary(t))+'</strong>':'')+(isEnded(t)?'<br>结束：'+esc(t.endReason||'原因未记录'):'')+'</div>'+prepNoteLink(t)+'</article>').join('')+'</section>'}).join('')+'</div>';
+    content.innerHTML='<div class="project-lanes">'+visibleGroups.map(g=>{const group=rows.filter(t=>stage(t)===g);return '<section class="lane"><div class="lane-head"><span class="lane-dot"></span><b>'+g+'</b><span>'+group.length+'</span></div>'+group.map(t=>'<article class="task '+(t.completed?'completed':'')+'" data-task="'+esc(t.id)+'"><h3>'+esc(t.title)+'</h3><p>'+esc(t.followUp||t.detail)+'</p><div class="application-meta"><strong>'+esc(replyLabel(t))+'</strong><br>投递：'+esc(t.submittedAt||'未记录')+'<br>查收：'+esc(t.replyCheckedAt||'未记录')+'<br>'+esc(t.contact||'联系人未记录')+(interviewSummary(t)?'<br><strong>'+esc(interviewSummary(t))+'</strong>':'')+(isEnded(t)?'<br>结束：'+esc(t.endReason||'原因未记录'):'')+'</div>'+prepNoteLink(t)+'</article>').join('')+'</section>'}).join('')+'</div>';
   }
   document.querySelector('#project-back').onclick=()=>setPage('tasks');
   document.querySelector('#project-add').onclick=()=>{openForm();const f=document.querySelector('#task-form');f.elements.category.value=b.cat||'工具';if(application)f.elements.stage.value='待准备'};
@@ -110,6 +114,28 @@ function renderProjects(){
   panel.querySelectorAll('[data-project-filter]').forEach(el=>el.onclick=()=>{projectFilter=el.dataset.projectFilter;render()});
   content.querySelectorAll('[data-task]').forEach(el=>el.onclick=()=>openInspector(el.dataset.task));
   content.querySelectorAll('.prep-note-link').forEach(a=>a.onclick=e=>e.stopPropagation());
+  bindProjectLinks();
+}
+function renderGenericProject(board,all){
+  const panel=document.querySelector('#project-panel');
+  const query=document.querySelector('#search').value.trim().toLowerCase();
+  const filters=[['all','全部'],['action','需要行动'],['waiting','等待外部'],['ended','已完成']];
+  if(!filters.some(([key])=>key===projectFilter))projectFilter='all';
+  const waiting=t=>!t.completed&&t.lane==='等待外部';
+  const rows=all.filter(t=>(!query||[t.id,t.title,t.detail,t.lane,t.due].join(' ').toLowerCase().includes(query))&&(projectFilter==='all'||(projectFilter==='action'&&!t.completed&&!waiting(t))||(projectFilter==='waiting'&&waiting(t))||(projectFilter==='ended'&&t.completed)));
+  const stats=[[all.length,'子事项'],[all.filter(t=>!t.completed&&t.lane==='进行中').length,'进行中'],[all.filter(waiting).length,'等待外部'],[all.filter(t=>t.completed).length,'已完成']];
+  panel.innerHTML='<div class="project-toolbar"><button id="project-back">← 总看板</button><a href="'+esc(sourceHref(board.source))+'">打开主记录 ↗</a><span class="spacer"></span><button id="project-gpt">复制给 GPT 的更新指令</button><button class="primary" id="project-add">＋ 添加事项</button></div><p class="project-intro">'+esc(board.detail)+'</p><div class="project-stats">'+stats.map(([n,label])=>'<div class="project-stat"><span>'+label+'</span><b>'+n+'</b></div>').join('')+'</div><div class="project-callout">子事项的进度独立记录；完成其中一项不会自动完成整个板块。</div><div class="project-toolbar"><div class="project-filters">'+filters.map(([key,label])=>'<button data-project-filter="'+key+'" class="'+(projectFilter===key?'active':'')+'">'+label+'</button>').join('')+'</div><span class="spacer"></span><button id="project-view">'+(projectView==='board'?'切换表格':'切换状态看板')+'</button><span class="project-switch-label">'+rows.length+' 项 · 修订 '+storeRevision+'</span></div><div id="project-content"></div>';
+  const content=document.querySelector('#project-content');
+  if(!all.length)content.innerHTML='<div class="project-empty"><b>这个板块还没有子事项</b>添加自己的项目任务，或复制更新指令给 GPT，从主记录整理。没有依据的状态和截止日期保持待核实。</div>';
+  else if(!rows.length)content.innerHTML='<div class="project-empty">当前筛选下没有条目</div>';
+  else if(projectView==='table')content.innerHTML='<div class="project-table-wrap"><table class="project-table"><thead><tr><th>事项</th><th>状态</th><th>截止日期</th><th>说明 / 下一步</th></tr></thead><tbody>'+rows.map(t=>'<tr data-task="'+esc(t.id)+'"><td><b>'+esc(t.title)+'</b></td><td>'+esc(t.completed?'已完成':t.lane)+'</td><td>'+esc(t.due||'未设置')+'</td><td>'+esc(t.detail||'待补充')+'</td></tr>').join('')+'</tbody></table></div>';
+  else content.innerHTML='<div class="project-lanes">'+lanes.filter(lane=>rows.some(t=>(t.completed?'已完成':t.lane)===lane)).map(lane=>'<section class="lane"><div class="lane-head"><span class="lane-dot"></span><b>'+esc(lane)+'</b><span>'+rows.filter(t=>(t.completed?'已完成':t.lane)===lane).length+'</span></div>'+rows.filter(t=>(t.completed?'已完成':t.lane)===lane).map(t=>'<article class="task '+(t.completed?'completed':'')+'" data-task="'+esc(t.id)+'"><h3>'+esc(t.title)+'</h3><p>'+esc(t.detail)+'</p><div class="due">截止：'+esc(t.due||'未设置')+'</div></article>').join('')+'</section>').join('')+'</div>';
+  document.querySelector('#project-back').onclick=()=>setPage('tasks');
+  document.querySelector('#project-add').onclick=openForm;
+  document.querySelector('#project-gpt').onclick=()=>showProjectPrompt(board);
+  document.querySelector('#project-view').onclick=()=>{projectView=projectView==='board'?'table':'board';render()};
+  panel.querySelectorAll('[data-project-filter]').forEach(el=>el.onclick=()=>{projectFilter=el.dataset.projectFilter;render()});
+  content.querySelectorAll('[data-task]').forEach(el=>el.onclick=()=>openInspector(el.dataset.task));
   bindProjectLinks();
 }
 function renderApplication(t){
@@ -127,6 +153,19 @@ function renderApplication(t){
   const button=document.querySelector('#inspect-board');const boardId=t.kind==='board'?t.id:t.project;const insideBoard=page==='tasks'&&activeProject===boardId;button.classList.toggle('hidden',!boardId||insideBoard);button.onclick=()=>openProject(boardId);
 }
 function showProjectPrompt(board){
+  if(board.template){
+    const root='~/Library/Application Support/Planknot';
+    document.querySelector('#prompt-text').value=`请维护「${board.title}」（板块 ID：${board.id}）。先读取 ${root}/desktop-radar/skills/planknot-templates/SKILL.md 和此板块的实际模板定义。\n模板：${JSON.stringify(board.template)}\n使用 ${root}/desktop-radar/todoctl.py list --project ${board.id} --json 读取条目，按证据更新 --values-json 及普通任务字段，保留已有字段和值，不直接改 tasks.json。\n主记录：${board.source||'待核实'}。\n模板维护要求：${board.template.agentInstructions}`;
+    document.querySelector('#prompt-modal').classList.remove('hidden');document.querySelector('#prompt-text').focus();document.querySelector('#copy-status').textContent='复制给 Codex 即可维护此模板板块。';return;
+  }
+  if(!isApplicationBoard(board)){
+    document.querySelector('#prompt-text').value=`请维护我的「${board.title}」通用项目板块（ID：${board.id}）。
+先读取 todo-board 技能、适用分类 AGENTS.md，以及主记录：${board.source||'先核实主记录位置'}。
+通过技能提供的 todoctl.py 入口，先 list --all，再 list --project ${board.id} --json，按事项的实际目标匹配已有条目，避免重复。
+先更新主记录，再通过 CLI 更新看板。新增子事项使用 --project ${board.id}，分类为「${board.cat}」。按证据记录状态、说明、下一步、截止日期和关键节点；日期保留时区，没有依据的事实保持待核实。
+这是通用项目，使用普通任务状态；完成子事项不代表整个板块完成。只询问影响下一步的缺失信息，最后汇报已验证进展、阻塞与下一步。`;
+    document.querySelector('#prompt-modal').classList.remove('hidden');document.querySelector('#prompt-text').focus();document.querySelector('#copy-status').textContent='复制后粘贴到 Codex 对话。';return;
+  }
   document.querySelector('#prompt-text').value=`请维护我的「${board.title}」专项看板（板块 ID：${board.id}）。
 先读取 ~/.agents/skills/todo-board/SKILL.md、适用分类 AGENTS.md，以及主记录：${board.source||'先核实主记录位置'}。
 CLI：使用 ~/.agents/skills/todo-board/SKILL.md 中的 todoctl.py 绝对路径（python3 <该路径>/todoctl.py）

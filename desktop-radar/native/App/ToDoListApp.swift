@@ -103,6 +103,28 @@ struct BoardWebView: NSViewRepresentable {
                 switch action {
                 case "load":
                     refreshRuntime(webView)
+                case "templateCatalog", "installTemplatePreset", "generateTemplate", "templateStatus":
+                    var command: [String]
+                    switch action {
+                    case "templateCatalog": command = ["catalog"]
+                    case "templateStatus":
+                        guard let job = body["jobId"] as? String,
+                              job.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else { throw StoreError.invalidMessage }
+                        command = ["status", "--job", job]
+                    default:
+                        guard let title = body["title"] as? String, title.count <= 160,
+                              let category = body["category"] as? String, category.count <= 24 else { throw StoreError.invalidMessage }
+                        command = [action == "generateTemplate" ? "start" : "preset", "--title=" + title, "--category=" + category]
+                        if action == "generateTemplate" {
+                            guard let request = body["request"] as? String, (4...12000).contains(request.count) else { throw StoreError.invalidMessage }
+                            command += ["--request=" + request]
+                        } else {
+                            guard let preset = body["preset"] as? String, preset.count <= 200 else { throw StoreError.invalidMessage }
+                            command += ["--preset=" + preset]
+                        }
+                    }
+                    runTemplateAgent(command, webView: webView)
+                    return
                 case "focusTimer":
                     guard let endsAt = body["endsAt"] as? Double, endsAt.isFinite,
                           endsAt == 0 || (endsAt > Date().timeIntervalSince1970 && endsAt <= Date().timeIntervalSince1970 + 10801),
@@ -314,9 +336,39 @@ struct BoardWebView: NSViewRepresentable {
                 ("reply", "--reply"), ("replyCheckedAt", "--reply-checked-at"),
                 ("followUp", "--follow-up"), ("endedAt", "--ended-at"),
                 ("endReason", "--end-reason"), ("interviewsJson", "--interviews-json"),
-                ("linksJson", "--links-json")
+                ("linksJson", "--links-json"), ("valuesJson", "--values-json")
             ] {
                 append(flag, value: task[key], to: &arguments)
+            }
+        }
+
+        private func runTemplateAgent(_ command: [String], webView: WKWebView) {
+            let script = AppConfig.radarRoot + "/template_agent.py"
+            let store = storePath
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak webView] in
+                var payload: [String: Any]
+                do {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    process.arguments = [script, "--store", store] + command
+                    let output = Pipe()
+                    let errors = Pipe()
+                    process.standardOutput = output
+                    process.standardError = errors
+                    try process.run()
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? ["error": "模板服务暂时不可用，请重试。"]
+                } catch {
+                    payload = ["error": "无法启动模板服务：" + error.localizedDescription]
+                }
+                let encoded = (try? JSONSerialization.data(withJSONObject: payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                DispatchQueue.main.async {
+                    guard let self = self, let view = webView else { return }
+                    view.evaluateJavaScript("window.todoTemplateReceive?.(\(encoded));")
+                    self.sendStore(to: view)
+                    WidgetCenter.shared.reloadTimelines(ofKind: AppConfig.widgetKind)
+                }
             }
         }
 

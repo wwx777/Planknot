@@ -1,5 +1,6 @@
 """Association tests use isolated source/monitor/store fixtures, never live Gmail."""
 import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -30,6 +31,17 @@ class MailTracking(unittest.TestCase):
             {'id':'APP','title':'Isolated application','cat':'申请','lane':'等待外部','source':str(source),'completed':False}]}))
         monitor=self.root/'monitor.json';monitor.write_text(json.dumps({'trackedThreads':{},'unrelated':'preserved'}))
         self.config={'store':str(store),'monitorFile':str(monitor)};self.gmail=Gmail()
+    def test_board_type_controls_mail_eligibility(self):
+        cli=str(Path(__file__).resolve().parents[1]/'todoctl.py')
+        def call(*args):
+            subprocess.run([sys.executable,cli,'--store',self.config['store'],*args],check=True,capture_output=True)
+        call('add','--id','CUSTOM','--title','Custom board','--kind','board','--board-type','application','--category','科研')
+        call('update','APP','--project','CUSTOM','--category','科研')
+        self.assertEqual(tracking.application(self.config,'APP')['id'],'APP')
+        call('update','CUSTOM','--board-type','project','--category','申请')
+        call('update','APP','--category','申请')
+        with self.assertRaisesRegex(ValueError,'具体申请'):
+            tracking.application(self.config,'APP')
     def test_lookup_fetches_metadata_and_search_is_sent_scoped(self):
         results=tracking.search_sent(self.config,self.gmail,'APP','hr@example.com')
         self.assertEqual(results[0]['to'],'hr@example.com')

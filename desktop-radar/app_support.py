@@ -217,23 +217,9 @@ def main():
             a.preferences.parent.mkdir(parents=True,exist_ok=True)
             temp=a.preferences.with_suffix('.next')
             temp.write_text(json.dumps(prefs,ensure_ascii=False,indent=2)+'\n');temp.replace(a.preferences)
-    import mail_tracking
-    config = safe_json(ROOT/'mail-trigger'/'config.json')
-    operation = {'mailOperationTask': a.task_id} if a.command in ('search-mail','bind-mail') else {}
     if a.command in ('search-mail','bind-mail'):
-        try:
-            mail_tracking.require_receiver()
-            gmail = mail_tracking.receiver.Gmail(mail_tracking.receiver.credentials(config))
-            if a.command == 'search-mail':
-                operation['mailSearch'] = mail_tracking.search_sent(config, gmail, a.task_id, a.query)
-            else:
-                mail_tracking.bind_thread(config, gmail, a.task_id, a.thread_id, a.expected_thread)
-                operation['mailBound'] = a.task_id
-        except ValueError as exc:
-            operation['mailOperationError'] = str(exc)
-        except Exception:
-            operation['mailOperationError'] = '无法连接 Gmail，请检查网络与邮箱授权后重试。'
+        raise ValueError('申请邮件监听功能已移除')
     tasks=todoctl.load_store(a.store)['tasks']
-    print(json.dumps({'preferences':prefs,'mail':mail_status(),'mailTracking':mail_tracking.tracking_status(config),**operation,**interview_calendar(tasks,prefs),**task_reminders(tasks,prefs)},ensure_ascii=False))
+    print(json.dumps({'preferences':prefs,**interview_calendar(tasks,prefs),**task_reminders(tasks,prefs)},ensure_ascii=False))
 
 if __name__=='__main__':main()

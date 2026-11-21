@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
+from board_templates import validate_task_templates
 
 
 ROOT = Path(__file__).resolve().parent
@@ -236,6 +237,7 @@ def validate_store(data: dict[str, Any]) -> None:
     for task in tasks:
         if task.get("project") and task["project"] not in boards:
             raise ValueError(f"task {task['id']} project must refer to an existing board")
+    validate_task_templates(tasks)
     alerts = data.get("alerts", [])
     if not isinstance(alerts, list):
         raise ValueError("alerts must be a list")
@@ -415,6 +417,10 @@ def add_task(args: argparse.Namespace) -> dict[str, Any]:
             task["interviews"] = parse_interviews(args.interviews_json)
         if getattr(args, "links_json", None) is not None:
             task["links"] = parse_links(args.links_json)
+        if getattr(args, "template_json", None) is not None:
+            task['template'] = json.loads(args.template_json)
+        if getattr(args, "values_json", None) is not None:
+            task['customValues'] = json.loads(args.values_json)
         sync_application_stage(task)
         data["tasks"].append(task)
         data["revision"] += 1
@@ -433,6 +439,8 @@ def update_task(args: argparse.Namespace) -> dict[str, Any]:
     fields.update({field: getattr(args, arg, None) for arg, field in PROJECT_FIELDS.items()})
     fields["interviews"] = parse_interviews(getattr(args, "interviews_json", None))
     fields["links"] = parse_links(getattr(args, "links_json", None))
+    fields['template'] = json.loads(args.template_json) if getattr(args, 'template_json', None) is not None else None
+    fields['customValues'] = json.loads(args.values_json) if getattr(args, 'values_json', None) is not None else None
     if all(value is None for value in fields.values()) and args.completed is None:
         raise ValueError("no update fields supplied")
 
@@ -589,14 +597,22 @@ def progress_alert(args: argparse.Namespace) -> dict[str, Any]:
 
 def refresh_widget(path: Path) -> None:
     """Ask the signed native host to reload WidgetKit, only for the live store."""
-    app = ROOT / "native" / "Planknot.app"
-    if sys.platform != "darwin" or path != DEFAULT_STORE.resolve() or not app.exists():
+    if sys.platform != "darwin" or path.resolve() != DEFAULT_STORE.resolve():
         return
-    try:
-        subprocess.run(["/usr/bin/open", "-g", "-a", str(app), "todolist://refresh"],
-                       capture_output=True, timeout=5, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"Widget refresh request failed: {exc}", file=sys.stderr)
+    # Prefer the installed Planknot host and never launch the legacy app.
+    apps = [ROOT / "native" / "Planknot.app",
+            DEFAULT_STORE.resolve().parent.parent / "native" / "Planknot.app"]
+    seen = set()
+    for app in apps:
+        if not app.exists() or app.resolve() in seen:
+            continue
+        seen.add(app.resolve())
+        try:
+            subprocess.run(["/usr/bin/open", "-g", "-a", str(app), "todolist://refresh"],
+                           capture_output=True, timeout=5, check=True)
+            return
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Widget refresh request failed: {exc}", file=sys.stderr)
 
 
 def list_tasks(args: argparse.Namespace) -> None:
@@ -771,6 +787,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--end-reason", help="application result or closure reason")
         command.add_argument("--interviews-json", help="complete interview array; preserve existing rounds, mark cancelled instead of removing")
         command.add_argument("--links-json", help="JSON array of {id,type,label,url}; types web/doc/chat/other; empty string clears")
+        command.add_argument('--template-json', help='version 1 declarative template (project boards only)')
+        command.add_argument('--values-json', help='custom field values for a child of a template board')
 
     complete = sub.add_parser("complete")
     complete.add_argument("id")
@@ -872,10 +890,7 @@ def main() -> int:
         else:
             parser.error("unknown command")
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        interview_change = (args.command in {"add", "update", "complete", "reopen", "archive", "unarchive"}
-                            and (result.get("task", {}).get("interviews")
-                                 or getattr(args, "interviews_json", None) is not None))
-        if (args.command in {"notify", "ack"} or interview_change) and not result.get("duplicate") and args.by != "Planknot App":
+        if not result.get("duplicate") and args.by != "Planknot App":
             refresh_widget(args.store)
         return 0
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:

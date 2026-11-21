@@ -30,8 +30,12 @@ def tracking_status(config):
 
 
 def application(config, task_id):
-    task = next((t for t in todoctl.load_store(Path(config['store']))['tasks'] if t['id'] == task_id), None)
-    if not task or task.get('cat') != '申请' or task.get('kind') == 'board' or task.get('archived'):
+    tasks = todoctl.load_store(Path(config['store']))['tasks']
+    task = next((t for t in tasks if t['id'] == task_id), None)
+    board = next((t for t in tasks if task and t['id'] == task.get('project') and t.get('kind') == 'board'), None)
+    is_application = (board.get('boardType') == 'application' or
+                      (board.get('boardType') is None and board.get('cat') == '申请')) if board else bool(task and task.get('cat') == '申请')
+    if not task or not is_application or task.get('kind') == 'board' or task.get('archived'):
         raise ValueError('请选择未归档的具体申请。')
     source = Path(task.get('source') or '')
     if not source.is_absolute() or not source.is_file():

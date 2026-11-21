@@ -22,10 +22,16 @@ for f in \
   app_support.py calendar-dates.js due-editor.js focus-timer.js i18n.js \
   mail-link.js mail_tracking.py profile.js progress-updates.js project-boards.js \
   settings-calendar.js todoctl.py workspace-theme.css workspace-ui.js \
-  config.example.json; do
+  config.example.json board_templates.py template_agent.py template-boards.js template-boards.css subscription-timeline.js subscription-timeline.css; do
   if [[ -f "$radar_src/$f" ]]; then
     cp "$radar_src/$f" "$radar_dst/$f"
   fi
+done
+
+# Template SDK, presets and generation skill are shipped with the app resources.
+for folder in templates skills; do
+  mkdir -p "$radar_dst/$folder"
+  ditto "$radar_src/$folder" "$radar_dst/$folder"
 done
 
 # 界面与小组件用到的图标

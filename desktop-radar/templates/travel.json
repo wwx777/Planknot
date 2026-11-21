@@ -1,0 +1,17 @@
+{
+  "title": "旅行行程", "category": "生活", "description": "按天整理地点、活动和交通。", "items": [],
+  "template": {
+    "schemaVersion": 1, "id": "travel", "name": "旅行行程", "description": "每一天的活动、地点与出行安排。",
+    "layout": "itinerary", "groupBy": "day", "sortBy": "startTime",
+    "agentInstructions": "按第几天组织活动。实际日期、时间、地点和费用无依据时留空；建议写明待确认。日期字段不会自动转成截止日期，只有用户确认需要提醒才设置 due。",
+    "fields": [
+      {"key":"day","label":"第几天","type":"number","options":[]},
+      {"key":"date","label":"日期","type":"date","options":[]},
+      {"key":"startTime","label":"开始时间","type":"time","options":[]},
+      {"key":"location","label":"地点","type":"text","options":[]},
+      {"key":"transport","label":"交通","type":"text","options":[]},
+      {"key":"budget","label":"预计费用 / 币种","type":"text","options":[]},
+      {"key":"booking","label":"预订状态","type":"select","options":["待确认","无需预订","待预订","已预订"]}
+    ]
+  }
+}

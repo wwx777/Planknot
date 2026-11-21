@@ -14,6 +14,11 @@
 | `Board.html` | 看板页面入口 |
 | `desktop-radar/*.js`、`workspace-theme.css` | 界面逻辑与样式 |
 | `desktop-radar/todoctl.py` | 任务读写与校验命令 |
+| `desktop-radar/board_templates.py` | 模板 schema v1 与自定义值校验 |
+| `desktop-radar/template-boards.js` | 模板渲染、动态表单与需求框 |
+| `desktop-radar/template_agent.py` | Codex 调用、生成状态、原子安装与模板库 |
+| `desktop-radar/templates/` | 预置模板与 Codex 输出 schema |
+| `desktop-radar/skills/planknot-templates/` | 随 App 部署的 Agent skill |
 | `desktop-radar/app_support.py` | App 运行支持 |
 | `desktop-radar/native/App/` | macOS App |
 | `desktop-radar/native/Widget/` | WidgetKit 小组件 |
@@ -56,6 +61,20 @@ done
 
 涉及原生代码时运行 `./develop.command` 并实际检查 App；涉及小组件和系统通知时，
 还需分别验证桌面显示和通知权限，单元检查不能代替系统验收。
+
+## 模板扩展接口
+
+模板定义保存在板块的 `template` 字段，子项的值保存在 `customValues`。用户无需改 App 源码即可增加字段、分组和模板。参考旅行预置 JSON 与模板 skill；`schemaVersion` 用于保持兼容，变更已有字段时须保留数据并迁移。
+
+```bash
+python3 desktop-radar/template_agent.py --store /absolute/test/tasks.json catalog
+python3 desktop-radar/template_agent.py --store /absolute/test/tasks.json preset --preset travel --title "测试行程" --category 生活
+python3 desktop-radar/todoctl.py --store /absolute/test/tasks.json add --project BOARD-ID --title "活动" --category 生活 --values-json '{"day":1,"location":"公园"}'
+```
+
+Codex 只生成结构化模板输出；`template_agent.py` 在隔离任务目录调用本机 `codex exec`，使用只读沙箱和输出 schema。请求、日志与结果在本机 `store/template-jobs/`，不要提交这些数据。失败不安装半个板块，安装时保持原子锁与修订历史；同一生成任务重试安装不会重复创建。
+
+生成 skill 随 App 位于数据根目录 `desktop-radar/skills/planknot-templates/SKILL.md`，也可由用户另行安装到其 Codex skills 目录。增加需要新交互的功能时扩展渲染器；外部集成需真实连接，不用模板说明冒充已实现功能。
 
 ## 提交与版本
 

@@ -1,7 +1,12 @@
 /* User-confirmed associations; sent-message metadata only, no outgoing email. */
 let mailLinkTask='',mailLinkBusy=false;
+function isMailApplication(t){
+  if(t.kind==='board')return false;
+  const board=tasks.find(b=>b.id===t.project&&b.kind==='board');
+  return board?isApplicationBoard(board):t.cat==='申请';
+}
 function mailTrackingLabel(t){
-  if(t.cat!=='申请'||t.kind==='board')return '';
+  if(!isMailApplication(t))return '';
   const loaded=appRuntime?.mailTracking;
   const bound=loaded?.[t.id];
   return '<span class="mail-tracking '+(bound?'linked':'')+'">'+(loaded?(bound?'邮件已关联':'邮件未关联'):'邮件关联待读取')+'</span>';
@@ -10,7 +15,7 @@ function renderMailLink(t){
   let host=document.querySelector('#inspect-mail-link');
   if(!host){host=document.createElement('section');host.id='inspect-mail-link';document.querySelector('#inspect-application').after(host);}
   host.replaceChildren();
-  if(t.cat!=='申请'||t.kind==='board'||t.archived)return;
+  if(!isMailApplication(t)||t.archived)return;
   const bound=appRuntime?.mailTracking?.[t.id];
   host.innerHTML='<div class="mail-link-summary">'+mailTrackingLabel(t)+'<button type="button" id="associate-mail">'+(bound?'更换关联':'关联申请邮件')+'</button></div>'+(bound?'<a class="mail-thread-link" href="'+esc(bound.url)+'">打开关联邮件 ↗</a>':'');
   host.querySelector('button').onclick=()=>openMailLink(t.id);
