@@ -519,6 +519,40 @@ def set_archived(args: argparse.Namespace, archived: bool) -> dict[str, Any]:
     return commit(args.store, args.by, "archive" if archived else "unarchive", args.id, mutate)
 
 
+def auto_archive(store: Path, actor: str, days: int = 7, dry_run: bool = False) -> dict[str, Any]:
+    if days < 0:
+        raise ValueError("days must be >= 0")
+    cutoff = datetime.now(PARIS).timestamp() - days * 86400
+    with locked_store(store):
+        data = load_store(store)
+        stamp = now_iso()
+        archived_ids: list[str] = []
+        for task in data["tasks"]:
+            if task.get("archived") or not task.get("completed") or task.get("kind") == "board":
+                continue
+            ref_str = str(task.get("completedAt") or task.get("updatedAt") or "").strip()
+            if not ref_str:
+                continue
+            try:
+                ref_ts = datetime.fromisoformat(ref_str.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            if ref_ts <= cutoff:
+                archived_ids.append(task["id"])
+                if not dry_run:
+                    task["archived"] = True
+                    task["archivedAt"] = stamp
+                    task["updatedAt"] = stamp
+                    task["updatedBy"] = actor
+                    add_entry(task, "status", f"已完成超过 {days} 天 · 自动归档", actor)
+        if archived_ids and not dry_run:
+            data["revision"] += 1
+            data["updatedAt"] = stamp
+            write_store(store, data, actor=actor, action="auto-archive", task_id=",".join(archived_ids[:10]),
+                        before=None, after={"archivedIds": archived_ids, "days": days})
+        return {"archivedCount": len(archived_ids), "archivedIds": archived_ids, "revision": data["revision"], "dryRun": dry_run}
+
+
 def add_note(args: argparse.Namespace) -> dict[str, Any]:
     def mutate(data: dict[str, Any]) -> dict[str, Any]:
         task = task_by_id(data, args.id)
@@ -799,6 +833,9 @@ def build_parser() -> argparse.ArgumentParser:
     archive.add_argument("--force", action="store_true", help="archive a task that is not completed")
     unarchive = sub.add_parser("unarchive")
     unarchive.add_argument("id")
+    auto_arch = sub.add_parser("auto-archive", help="archive completed tasks older than N days")
+    auto_arch.add_argument("--days", type=int, default=7)
+    auto_arch.add_argument("--dry-run", action="store_true")
     note = sub.add_parser("note", help="add a timeline note")
     note.add_argument("id")
     note.add_argument("--text", required=True)
@@ -878,6 +915,8 @@ def main() -> int:
             result = set_archived(args, True)
         elif args.command == "unarchive":
             result = set_archived(args, False)
+        elif args.command == "auto-archive":
+            result = auto_archive(args.store, args.by, days=args.days, dry_run=args.dry_run)
         elif args.command == "note":
             result = add_note(args)
         elif args.command == "milestone":

@@ -3,17 +3,22 @@ import WebKit
 import WidgetKit
 import UserNotifications
 import UniformTypeIdentifiers
+import ApplicationServices
 
 @main
 struct ToDoListApp: App {
+    @StateObject private var aiRadar = AiRadarState.shared
+    @Environment(\.openWindow) private var openWindow
     @State private var windowID = UUID()
     @State private var showUpdates = false
     @State private var openTask = ""
     @State private var showFocus = false
+    @State private var showAi = false
 
     var body: some Scene {
-        WindowGroup("Planknot", id: "board") {
-            BoardWebView(showUpdates: showUpdates, openTask: openTask, showFocus: showFocus)
+        // A unique scene also reuses the board for Dock clicks and widget URLs.
+        Window("Planknot", id: "board") {
+            BoardWebView(showUpdates: showUpdates, openTask: openTask, showFocus: showFocus, showAi: showAi)
                 .ignoresSafeArea()
                 .background(WindowBackground())
                 .id(windowID)
@@ -21,10 +26,13 @@ struct ToDoListApp: App {
                 .onOpenURL { url in
                     WidgetCenter.shared.reloadTimelines(ofKind: AppConfig.widgetKind)
                     NotificationCenter.default.post(name: .init("TodoRefreshRuntime"), object: nil)
-                    if url.host != "refresh" {
+                    if url.host == "ai" {
+                        NotificationCenter.default.post(name: .init("TodoOpenAiPage"), object: nil)
+                    } else if url.host != "refresh" {
                         openTask = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
                         showUpdates = url.host == "updates"
                         showFocus = url.host == "focus"
+                        showAi = false
                         windowID = UUID()
                     }
                 }
@@ -35,10 +43,554 @@ struct ToDoListApp: App {
                     }
                     UNUserNotificationCenter.current().delegate = InterviewNotifications.shared
                     WidgetCenter.shared.reloadTimelines(ofKind: AppConfig.widgetKind)
+                    aiRadar.start()
                 }
         }
         .defaultSize(width: 1120, height: 760)
         .windowStyle(.hiddenTitleBar)
+
+        MenuBarExtra {
+            AiMenuBarContent(radar: aiRadar) {
+                openWindow(id: "board")
+                NSApp.activate(ignoringOtherApps: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    NotificationCenter.default.post(name: .init("TodoOpenAiPage"), object: nil)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: aiRadar.unreadCount > 0 ? "circle.inset.filled" : (aiRadar.runningCount > 0 ? "record.circle" : "circle.dotted"))
+                if !aiRadar.menuBarCountText.isEmpty {
+                    Text(aiRadar.menuBarCountText)
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+}
+
+struct AiRadarMenuItem: Identifiable {
+    let id: String
+    let provider: String
+    let providerName: String
+    let title: String
+    let workspace: String
+    let status: String // "unread" | "running"
+    let ageLabel: String
+    let updatedTs: Double
+    let bundleId: String
+    let deepLink: String
+    let workspacePath: String
+    let copyText: String
+}
+
+private struct AiMenuBarContent: View {
+    @ObservedObject var radar: AiRadarState
+    let onOpenHub: () -> Void
+
+    var body: some View {
+        let unread = radar.items.filter { $0.status == "unread" }
+        let running = radar.items.filter { $0.status == "running" }
+
+        if !radar.quotaSummary.isEmpty {
+            Text("Codex \(radar.quotaSummary)")
+        }
+
+        if unread.isEmpty && running.isEmpty {
+            Text("当前没有待查看或运行中的 AI 会话")
+        }
+
+        if !unread.isEmpty {
+            Section("待查看 (\(unread.count))") {
+                ForEach(unread) { item in
+                    Button("[\(item.provider == "antigravity" ? "AGY" : "Codex")] \(item.title)") {
+                        radar.openFromMenuBar(item)
+                    }
+                }
+                Button("全部标为已读") {
+                    radar.markAllReadFromMenuBar()
+                }
+            }
+        }
+
+        if !running.isEmpty {
+            Section("运行中 (\(running.count))") {
+                ForEach(running) { item in
+                    Button("[\(item.provider == "antigravity" ? "AGY" : "Codex")] \(item.title)") {
+                        radar.openFromMenuBar(item)
+                    }
+                }
+            }
+        }
+
+        Divider()
+        Button(radar.hudVisible ? "隐藏悬浮胶囊" : "显示悬浮胶囊") {
+            radar.toggleHud()
+        }
+        Button(radar.reconciling ? "正在对账与归档…" : "立即对账与归档") {
+            radar.triggerReconcile()
+        }
+        .disabled(radar.reconciling)
+        Divider()
+        Button("打开 Planknot AI 雷达") {
+            onOpenHub()
+        }
+        Button("立即刷新") {
+            radar.scanNow()
+        }
+    }
+}
+
+@MainActor
+final class AiRadarState: ObservableObject {
+    static let shared = AiRadarState()
+
+    private static let hudPrefKey = "planknot.aiHudVisible.v1"
+
+    @Published var runningCount: Int = 0
+    @Published var unreadCount: Int = 0
+    @Published var quotaSummary: String = ""
+    @Published var items: [AiRadarMenuItem] = []
+    @Published var hudVisible: Bool = {
+        if UserDefaults.standard.object(forKey: hudPrefKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: hudPrefKey)
+    }()
+    @Published var reconciling: Bool = false
+
+    weak var activeWebView: WKWebView?
+    private var pollTimer: Timer?
+    private var scanInFlight = false
+    private var started = false
+    private var hudController: AiFloatingHudController?
+
+    var menuBarCountText: String {
+        if runningCount > 0 && unreadCount > 0 {
+            return "\(runningCount) run · \(unreadCount) new"
+        }
+        if unreadCount > 0 {
+            return "\(unreadCount) new"
+        }
+        if runningCount > 0 {
+            return "\(runningCount) run"
+        }
+        return ""
+    }
+
+    var hudStatusText: String {
+        if runningCount > 0 && unreadCount > 0 {
+            return "\(runningCount) run · \(unreadCount) new"
+        }
+        if unreadCount > 0 {
+            return "\(unreadCount) new"
+        }
+        if runningCount > 0 {
+            return "\(runningCount) run"
+        }
+        return "idle"
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        if hudVisible {
+            showHud()
+        }
+        scanNow()
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.scanNow()
+            }
+        }
+    }
+
+    func toggleHud() {
+        if hudVisible {
+            hideHud()
+        } else {
+            showHud()
+        }
+    }
+
+    func showHud() {
+        hudVisible = true
+        UserDefaults.standard.set(true, forKey: Self.hudPrefKey)
+        if hudController == nil {
+            hudController = AiFloatingHudController(radar: self)
+        }
+        hudController?.show()
+    }
+
+    func hideHud() {
+        hudVisible = false
+        UserDefaults.standard.set(false, forKey: Self.hudPrefKey)
+        hudController?.hide()
+    }
+
+    func scanNow() {
+        guard !scanInFlight else { return }
+        scanInFlight = true
+        let script = AppConfig.radarRoot + "/ai_sessions.py"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var payload: [String: Any]
+            do {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                process.arguments = [script, "--limit", "16"]
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? ["error": "AI 会话扫描返回格式无效。"]
+            } catch {
+                payload = ["error": "无法扫描本机 AI 会话：" + error.localizedDescription]
+            }
+            let encoded = (try? JSONSerialization.data(withJSONObject: payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            DispatchQueue.main.async {
+                self.scanInFlight = false
+                if let webView = self.activeWebView {
+                    webView.evaluateJavaScript("window.todoAiSessionsReceive?.(\(encoded));")
+                } else {
+                    self.applyFallbackPayload(payload)
+                }
+            }
+        }
+    }
+
+    func applySummary(runningCount: Int, unreadCount: Int, quotaSummary: String, rawItems: [[String: Any]]) {
+        self.runningCount = runningCount
+        self.unreadCount = unreadCount
+        self.quotaSummary = quotaSummary
+        self.items = rawItems.compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+            return AiRadarMenuItem(
+                id: id,
+                provider: row["provider"] as? String ?? "",
+                providerName: row["providerName"] as? String ?? "",
+                title: String((row["title"] as? String ?? "").prefix(44)),
+                workspace: row["workspace"] as? String ?? "",
+                status: row["status"] as? String ?? "running",
+                ageLabel: row["ageLabel"] as? String ?? "",
+                updatedTs: row["updatedTs"] as? Double ?? 0,
+                bundleId: row["bundleId"] as? String ?? "",
+                deepLink: row["deepLink"] as? String ?? "",
+                workspacePath: row["workspacePath"] as? String ?? "",
+                copyText: row["copyText"] as? String ?? ""
+            )
+        }
+        NSApplication.shared.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+    }
+
+    private func applyFallbackPayload(_ payload: [String: Any]) {
+        guard let sessions = payload["sessions"] as? [[String: Any]] else { return }
+        let running = sessions.filter { ($0["status"] as? String) == "running" }
+        self.runningCount = running.count
+        if let apps = payload["apps"] as? [[String: Any]],
+           let codex = apps.first(where: { ($0["id"] as? String) == "codex" }),
+           let quota = codex["quota"] as? [String: Any],
+           quota["available"] as? Bool == true {
+            self.quotaSummary = quota["summary"] as? String ?? ""
+        }
+        self.items = running.prefix(8).compactMap { s in
+            guard let id = s["id"] as? String else { return nil }
+            let launch = s["launch"] as? [String: Any] ?? [:]
+            return AiRadarMenuItem(
+                id: id,
+                provider: s["provider"] as? String ?? "",
+                providerName: s["providerName"] as? String ?? "",
+                title: String((s["title"] as? String ?? "").prefix(44)),
+                workspace: s["workspace"] as? String ?? "",
+                status: "running",
+                ageLabel: "",
+                updatedTs: s["updatedTs"] as? Double ?? 0,
+                bundleId: launch["bundleId"] as? String ?? "",
+                deepLink: launch["deepLink"] as? String ?? "",
+                workspacePath: launch["workspacePath"] as? String ?? "",
+                copyText: launch["copyText"] as? String ?? ""
+            )
+        }
+    }
+
+    func openFromMenuBar(_ item: AiRadarMenuItem) {
+        AiAppLauncher.open(bundleId: item.bundleId, deepLink: item.deepLink, copyText: item.copyText)
+        if item.status == "unread" {
+            let idJSON = (try? JSONSerialization.data(withJSONObject: [item.id])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+            activeWebView?.evaluateJavaScript("window.todoAiMarkRead?.(\(idJSON)[0], \(item.updatedTs));")
+            items.removeAll { $0.id == item.id && $0.status == "unread" }
+            unreadCount = max(0, unreadCount - 1)
+            NSApplication.shared.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+        }
+    }
+
+    func markItemRead(_ item: AiRadarMenuItem) {
+        let idJSON = (try? JSONSerialization.data(withJSONObject: [item.id])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        activeWebView?.evaluateJavaScript("window.todoAiMarkRead?.(\(idJSON)[0], \(item.updatedTs));")
+        items.removeAll { $0.id == item.id && $0.status == "unread" }
+        unreadCount = max(0, unreadCount - 1)
+        NSApplication.shared.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+    }
+
+    func markAllReadFromMenuBar() {
+        activeWebView?.evaluateJavaScript("window.todoAiMarkAllRead?.();")
+        items.removeAll { $0.status == "unread" }
+        unreadCount = 0
+        NSApplication.shared.dockTile.badgeLabel = nil
+    }
+
+    func triggerReconcile() {
+        guard !reconciling else { return }
+        reconciling = true
+        let script = AppConfig.radarRoot + "/auto_reconcile.py"
+        let store = AppConfig.storePath
+        DispatchQueue.global(qos: .utility).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [script, "--store", store, "run", "--archive-days", "7"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
+            process.waitUntilExit()
+            DispatchQueue.main.async {
+                self.reconciling = false
+                NotificationCenter.default.post(name: .init("TodoRefreshRuntime"), object: nil)
+                WidgetCenter.shared.reloadTimelines(ofKind: AppConfig.widgetKind)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class AiFloatingHudController {
+    private let panel: NSPanel
+
+    init(radar: AiRadarState) {
+        let contentView = AiFloatingHudView(radar: radar)
+        let hosting = NSHostingView(rootView: contentView)
+        hosting.sizingOptions = [.intrinsicContentSize]
+
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 258, height: 48),
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.alphaValue = 0.86
+        p.isMovableByWindowBackground = true
+        p.hidesOnDeactivate = false
+        p.contentView = hosting
+
+        if let screen = NSScreen.main?.visibleFrame {
+            let origin = NSPoint(x: screen.maxX - 274, y: screen.maxY - 90)
+            p.setFrameOrigin(origin)
+        }
+        self.panel = p
+    }
+
+    func show() {
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+    }
+}
+
+private struct AiFloatingHudView: View {
+    @ObservedObject var radar: AiRadarState
+    @State private var hoveredId: String?
+
+    var body: some View {
+        let visibleItems = Array(radar.items.prefix(4))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(radar.unreadCount > 0 ? Color.orange : (radar.runningCount > 0 ? Color.green : Color.secondary.opacity(0.4)))
+                    .frame(width: 6, height: 6)
+                Text("AI")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(radar.hudStatusText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer()
+                if radar.unreadCount > 0 {
+                    Button {
+                        radar.markAllReadFromMenuBar()
+                    } label: {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("全部标为已读")
+                }
+                Button {
+                    radar.hideHud()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("隐藏悬浮窗")
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+
+            if !visibleItems.isEmpty {
+                Divider().opacity(0.35)
+                VStack(spacing: 1) {
+                    ForEach(visibleItems) { item in
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(item.status == "running" ? Color.green : Color.orange)
+                                .frame(width: 5, height: 5)
+                            Button {
+                                radar.openFromMenuBar(item)
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 11.5, weight: item.status == "unread" ? .medium : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .help("[\(item.provider == "antigravity" ? "AGY" : "Codex")] \(item.title)")
+                            if item.status == "unread" {
+                                Button {
+                                    radar.markItemRead(item)
+                                } label: {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("标为已读")
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(hoveredId == item.id ? Color.primary.opacity(0.06) : Color.clear)
+                        )
+                        .onHover { isOver in
+                            hoveredId = isOver ? item.id : (hoveredId == item.id ? nil : hoveredId)
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+            }
+        }
+        .frame(width: 224)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.7)
+        )
+    }
+}
+
+private enum AiAppLauncher {
+    static let allowed: [String: String] = [
+        "com.google.antigravity": "/Applications/Antigravity.app",
+        "com.openai.codex": "/Applications/ChatGPT.app",
+        "com.google.GeminiMacOS": "/Applications/Gemini.app",
+    ]
+
+    static func open(bundleId: String, deepLink: String?, copyText: String?, completion: ((Bool, String) -> Void)? = nil) {
+        guard let fallbackPath = allowed[bundleId] else {
+            completion?(false, "不支持打开该应用。")
+            return
+        }
+        let cleanedQuery = cleanSearchQuery(copyText)
+        if !cleanedQuery.isEmpty {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cleanedQuery, forType: .string)
+        }
+        if bundleId == "com.openai.codex",
+           let rawLink = deepLink,
+           rawLink.range(of: "^codex://threads/[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil,
+           let url = URL(string: rawLink) {
+            let ok = NSWorkspace.shared.open(url)
+            completion?(ok, ok ? "已直达该 Codex 对话" : "无法打开 Codex 链接")
+            return
+        }
+        let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
+            ?? (FileManager.default.fileExists(atPath: fallbackPath) ? URL(fileURLWithPath: fallbackPath) : nil)
+        guard let targetURL = appURL else {
+            completion?(false, "未在本机找到对应应用")
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: targetURL, configuration: config) { _, error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    completion?(false, error.localizedDescription)
+                    return
+                }
+                if bundleId == "com.google.antigravity", !cleanedQuery.isEmpty {
+                    let trusted = triggerAntigravityConversationJump()
+                    let msg = trusted
+                        ? "已通过 ⌘K 定位该 Antigravity 对话"
+                        : "已切到 Antigravity；在系统设置开启 Planknot 辅助功能权限后可自动直达对话"
+                    completion?(true, msg)
+                    return
+                }
+                let msg = !cleanedQuery.isEmpty ? "已切到应用，并复制对话标题" : "已切到应用"
+                completion?(true, msg)
+            }
+        }
+    }
+
+    private static func cleanSearchQuery(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let singleLine = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+        return String(singleLine.prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func triggerAntigravityConversationJump() -> Bool {
+        if !AXIsProcessTrusted() {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            return false
+        }
+        // Antigravity Conversation Picker on macOS: Cmd+K -> Cmd+V -> Return
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+            postKey(keyCode: 40, flags: .maskCommand) // K
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            postKey(keyCode: 9, flags: .maskCommand) // V
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+            postKey(keyCode: 36, flags: []) // Return
+        }
+        return true
+    }
+
+    private static func postKey(keyCode: CGKeyCode, flags: CGEventFlags) {
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
     }
 }
 
@@ -63,12 +615,13 @@ struct BoardWebView: NSViewRepresentable {
     var showUpdates = false
     var openTask = ""
     var showFocus = false
+    var showAi = false
     func makeNSView(context: Context) -> WKWebView {
         let taskJSON = String(data: (try? JSONSerialization.data(withJSONObject: [openTask])) ?? Data("[\"\"]".utf8), encoding: .utf8) ?? "[\"\"]"
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(context.coordinator, name: "todoStore")
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "document.addEventListener('DOMContentLoaded', () => { document.getElementById('collapse')?.remove(); \(showUpdates ? "window.todoOpenUpdates?.();" : "") window.todoInitialTask = \(taskJSON)[0]; window.todoOpenInitialTask?.(); \(showFocus ? "setPage(\"focus\");" : "") });",
+            source: "document.addEventListener('DOMContentLoaded', () => { document.getElementById('collapse')?.remove(); \(showUpdates ? "window.todoOpenUpdates?.();" : "") window.todoInitialTask = \(taskJSON)[0]; window.todoOpenInitialTask?.(); \(showFocus ? "setPage(\"focus\");" : "") \(showAi ? "setPage(\"ai\");" : "") });",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -87,6 +640,7 @@ struct BoardWebView: NSViewRepresentable {
         private let storePath = AppConfig.storePath
         private weak var currentWebView: WKWebView?
         private var refreshObserver: NSObjectProtocol?
+        private var aiPageObserver: NSObjectProtocol?
         private var lastRuntimeRead = Date.distantPast
         private let cliPath = AppConfig.cliPath
 
@@ -103,6 +657,49 @@ struct BoardWebView: NSViewRepresentable {
                 switch action {
                 case "load":
                     refreshRuntime(webView)
+                case "loadAiSessions":
+                    Task { @MainActor in AiRadarState.shared.scanNow() }
+                    return
+                case "loadAiSessionDetail":
+                    guard let provider = body["provider"] as? String,
+                          provider == "codex" || provider == "antigravity",
+                          let sessionId = body["sessionId"] as? String,
+                          sessionId.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil else {
+                        throw StoreError.invalidMessage
+                    }
+                    runAiSessionDetail(provider: provider, sessionId: sessionId, webView: webView)
+                    return
+                case "syncAiSummary":
+                    let runningCount = body["runningCount"] as? Int ?? 0
+                    let unreadCount = body["unreadCount"] as? Int ?? 0
+                    let quotaSummary = body["quotaSummary"] as? String ?? ""
+                    let items = body["items"] as? [[String: Any]] ?? []
+                    Task { @MainActor in
+                        AiRadarState.shared.applySummary(runningCount: runningCount, unreadCount: unreadCount, quotaSummary: quotaSummary, rawItems: items)
+                    }
+                    return
+                case "toggleAiHud":
+                    Task { @MainActor in AiRadarState.shared.toggleHud() }
+                    return
+                case "setAiNotifyEnabled":
+                    return
+                case "openAiApp":
+                    guard let bundleId = body["bundleId"] as? String else { throw StoreError.invalidMessage }
+                    let copyText = (body["copyText"] as? String).map { String($0.prefix(200)) }
+                    let deepLink = (body["deepLink"] as? String).map { String($0.prefix(200)) }
+                    let workspacePath = (body["workspacePath"] as? String).map { String($0.prefix(400)) }
+                    openAiApp(bundleId: bundleId, deepLink: deepLink, workspacePath: workspacePath, copyText: copyText, webView: webView)
+                    return
+                case "notifyAiDone":
+                    guard let title = body["title"] as? String, !title.isEmpty else { throw StoreError.invalidMessage }
+                    let sessionId = String((body["sessionId"] as? String ?? UUID().uuidString).prefix(80))
+                    let subtitle = String((body["body"] as? String ?? "").prefix(240))
+                    let bundleId = String((body["bundleId"] as? String ?? "").prefix(80))
+                    let deepLink = String((body["deepLink"] as? String ?? "").prefix(200))
+                    let copyText = String((body["copyText"] as? String ?? "").prefix(200))
+                    let isTest = body["isTest"] as? Bool ?? false
+                    scheduleAiDoneNotification(sessionId: sessionId, title: String(title.prefix(120)), body: subtitle, bundleId: bundleId, deepLink: deepLink, copyText: copyText, isTest: isTest, webView: webView)
+                    return
                 case "templateCatalog", "installTemplatePreset", "generateTemplate", "templateStatus":
                     var command: [String]
                     switch action {
@@ -295,14 +892,25 @@ struct BoardWebView: NSViewRepresentable {
 
         func attach(_ webView: WKWebView) {
             currentWebView = webView
+            Task { @MainActor in
+                AiRadarState.shared.activeWebView = webView
+                AiRadarState.shared.start()
+            }
             refreshObserver = NotificationCenter.default.addObserver(forName: .init("TodoRefreshRuntime"), object: nil, queue: .main) { [weak self] _ in
                 guard let self = self, let view = self.currentWebView else { return }
                 self.sendStore(to: view)
                 self.refreshRuntime(view, force: true)
             }
+            aiPageObserver = NotificationCenter.default.addObserver(forName: .init("TodoOpenAiPage"), object: nil, queue: .main) { [weak self] _ in
+                guard let view = self?.currentWebView else { return }
+                view.evaluateJavaScript("setPage('ai');", completionHandler: nil)
+            }
         }
 
-        deinit { if let observer = refreshObserver { NotificationCenter.default.removeObserver(observer) } }
+        deinit {
+            if let observer = refreshObserver { NotificationCenter.default.removeObserver(observer) }
+            if let observer = aiPageObserver { NotificationCenter.default.removeObserver(observer) }
+        }
 
         private func refreshRuntime(_ view: WKWebView, force: Bool = false, command: [String] = ["status"]) {
             guard force || Date().timeIntervalSince(lastRuntimeRead) >= 30 else { return }
@@ -339,6 +947,76 @@ struct BoardWebView: NSViewRepresentable {
                 ("linksJson", "--links-json"), ("valuesJson", "--values-json")
             ] {
                 append(flag, value: task[key], to: &arguments)
+            }
+        }
+
+        private func runAiSessionDetail(provider: String, sessionId: String, webView: WKWebView) {
+            let script = AppConfig.radarRoot + "/ai_sessions.py"
+            let spec = "\(provider):\(sessionId)"
+            DispatchQueue.global(qos: .userInitiated).async { [weak webView] in
+                var payload: [String: Any]
+                do {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    process.arguments = [script, "--detail", spec]
+                    let output = Pipe()
+                    process.standardOutput = output
+                    process.standardError = FileHandle.nullDevice
+                    try process.run()
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? ["id": sessionId, "provider": provider, "error": "对话详情格式无效。"]
+                } catch {
+                    payload = ["id": sessionId, "provider": provider, "error": "无法读取对话详情：" + error.localizedDescription]
+                }
+                let encoded = (try? JSONSerialization.data(withJSONObject: payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                DispatchQueue.main.async {
+                    webView?.evaluateJavaScript("window.todoAiDetailReceive?.(\(encoded));")
+                }
+            }
+        }
+
+        private func scheduleAiDoneNotification(sessionId: String, title: String, body: String, bundleId: String, deepLink: String, copyText: String, isTest: Bool, webView: WKWebView) {
+            let center = UNUserNotificationCenter.current()
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                guard granted else {
+                    DispatchQueue.main.async {
+                        let msg = "macOS 未允许 Planknot 通知，请在「系统设置 → 通知 → Planknot」中开启"
+                        let encoded = (try? JSONSerialization.data(withJSONObject: [msg])).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+                        webView.evaluateJavaScript("window.todoAiNotifyResult?.(false, \(encoded)[0]);")
+                    }
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body.isEmpty ? "回复已完成，点击查看" : body
+                content.sound = .default
+                content.userInfo = [
+                    "aiBundleId": bundleId,
+                    "aiDeepLink": deepLink,
+                    "aiCopyText": copyText,
+                ]
+                let req = UNNotificationRequest(
+                    identifier: "ai-done-\(sessionId)-\(Int(Date().timeIntervalSince1970))",
+                    content: content,
+                    trigger: nil
+                )
+                center.add(req) { addError in
+                    guard isTest || addError != nil else { return }
+                    DispatchQueue.main.async {
+                        let ok = addError == nil
+                        let msg = addError?.localizedDescription ?? "已发送测试通知，若未弹窗请检查系统勿扰/通知设置"
+                        let encoded = (try? JSONSerialization.data(withJSONObject: [msg])).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+                        webView.evaluateJavaScript("window.todoAiNotifyResult?.(\(ok ? "true" : "false"), \(encoded)[0]);")
+                    }
+                }
+            }
+        }
+
+        private func openAiApp(bundleId: String, deepLink: String?, workspacePath: String?, copyText: String?, webView: WKWebView) {
+            AiAppLauncher.open(bundleId: bundleId, deepLink: deepLink, copyText: copyText) { ok, msg in
+                let encoded = (try? JSONSerialization.data(withJSONObject: [msg])).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+                webView.evaluateJavaScript("window.todoAiAppOpened?.(\(ok ? "true" : "false"), \(encoded)[0]);")
             }
         }
 
@@ -602,12 +1280,19 @@ private final class InterviewNotifications: NSObject, UNUserNotificationCenterDe
         completionHandler([.banner, .sound])
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.notification.request.content.userInfo["focus"] as? Bool == true {
+        let info = response.notification.request.content.userInfo
+        if info["focus"] as? Bool == true {
             DispatchQueue.main.async { NSWorkspace.shared.open(URL(string: "todolist://focus")!) }
-        } else if let id = response.notification.request.content.userInfo["taskId"] as? String {
+        } else if let id = info["taskId"] as? String {
             var url = URLComponents(string: "todolist://task")!
             url.queryItems = [URLQueryItem(name: "id", value: id)]
             DispatchQueue.main.async { if let target = url.url { NSWorkspace.shared.open(target) } }
+        } else if let bundleId = info["aiBundleId"] as? String, !bundleId.isEmpty {
+            let deepLink = info["aiDeepLink"] as? String ?? ""
+            let copyText = info["aiCopyText"] as? String ?? ""
+            DispatchQueue.main.async {
+                AiAppLauncher.open(bundleId: bundleId, deepLink: deepLink, copyText: copyText)
+            }
         }
         completionHandler()
     }

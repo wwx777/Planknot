@@ -12,8 +12,11 @@ if application id "com.example.planknot.ToDoList" is running then
   tell application id "com.example.planknot.ToDoList" to quit
 end if
 APPLESCRIPT
-if [[ -d "$app_path" ]]; then
-  mv "$app_path" "$app_path.backup-$(date +%Y%m%dT%H%M%S)-$$"
-fi
-ditto "$project_dir/desktop-radar/native/.derivedData/Build/Products/Release/Planknot.app" "$app_path"
+built_app="$project_dir/desktop-radar/native/.derivedData/Build/Products/Release/Planknot.app"
+staging_app="$app_path.staging-$$"
+rm -rf "$staging_app"
+ditto "$built_app" "$staging_app"
+rm -rf "$app_path"
+mv "$staging_app" "$app_path"
+rm -rf "$built_app"
 open "$app_path"

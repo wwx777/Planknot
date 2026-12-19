@@ -3,6 +3,10 @@ desktop-radar/store
 desktop-radar/mail-trigger
 desktop-radar/*.plist
 desktop-radar/config.local.json
+desktop-radar/reconcile/
+desktop-radar/export_subscriptions_site.py
+desktop-radar/export_subscriptions_template.html
+desktop-radar/native/Branding/archive/
 
 # 开发过程截图（desktop-radar 根目录）
 desktop-radar/*.png

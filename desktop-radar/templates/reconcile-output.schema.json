@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["updates", "suggestions", "summary"],
+  "properties": {
+    "updates": {
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "detail", "note", "lane", "complete"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "detail": { "type": "string", "maxLength": 240 },
+          "note": { "type": "string", "maxLength": 240 },
+          "lane": {
+            "type": "string",
+            "enum": ["", "临近 / 已过", "进行中", "等待外部", "待核实", "已完成"]
+          },
+          "complete": { "type": "boolean" }
+        }
+      }
+    },
+    "suggestions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "category", "detail", "due"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "category": { "type": "string", "maxLength": 24 },
+          "detail": { "type": "string", "maxLength": 200 },
+          "due": { "type": "string", "maxLength": 60 }
+        }
+      }
+    },
+    "summary": { "type": "string", "maxLength": 200 }
+  }
+}

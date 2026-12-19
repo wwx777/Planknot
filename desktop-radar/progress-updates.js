@@ -24,7 +24,7 @@ function renderUpdatesList(){
   document.querySelector('#updates-list').innerHTML=unread.length?unread.slice().reverse().map(a=>{
     const t=tasks.find(t=>t.id===a.taskId);
     return '<article class="update-row"><h3>'+esc(t?.title||a.taskId)+' · '+esc(a.title)+'</h3><p>'+esc(a.text)+'</p><small>'+esc(a.at)+' · Europe/Paris</small><button data-update-task="'+esc(a.taskId)+'">打开事项</button><a href="'+esc(sourceHref(a.source))+'">查看来源 ↗</a><button data-ack="'+esc(a.id)+'" '+(!nativeStore()?'disabled':'')+'>标为已读</button></article>';
-  }).join(''):'<div class="project-empty"><b>已全部读完</b>有新的进展时，这里和小组件会显示提示。</div>';
+  }).join(''):'<div class="project-empty"><b>已全部读完</b>有新进展时显示提示。</div>';
   document.querySelectorAll('[data-ack]').forEach(b=>b.onclick=()=>mutate({action:'ackUpdates',ids:[b.dataset.ack]}));
   document.querySelectorAll('[data-update-task]').forEach(b=>b.onclick=()=>{document.querySelector('#updates-modal').classList.add('hidden');const t=tasks.find(t=>t.id===b.dataset.updateTask);if(t?.project)openProject(t.project);openInspector(b.dataset.updateTask)});
 }

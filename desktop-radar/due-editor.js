@@ -32,7 +32,7 @@
     $('due-original').classList.toggle('hidden',!legacy);$('due-original').textContent=original;
     const runtime=typeof appRuntime==='undefined'?null:appRuntime;
     help.classList.remove('form-error');
-    help.textContent=legacy?'原截止记录保留；选择日期可替换。':!day.value?'选择截止日期后会加入日历；补上小时和分钟即可安排提醒。':!hour.value||!minute.value?'已选日期会加入日历；补上小时和分钟才能安排提醒。':runtime?.preferences?.deadlineReminders===false?'将加入日历。DDL 提醒当前关闭，请到设置开启。':runtime?.notificationPermission==='denied'?'将加入日历。系统通知未允许，请在系统设置中开启。':'将加入日历，并按设置提前 1 天和 1 小时提醒；已过去的提醒时间会跳过。';
+    help.textContent=legacy?'原截止记录保留；选择日期可替换。':!day.value?'选择日期即可加入日历。':!hour.value||!minute.value?'已选日期将加入日历。':runtime?.preferences?.deadlineReminders===false?'将加入日历。DDL 提醒当前关闭，请到设置开启。':runtime?.notificationPermission==='denied'?'将加入日历。系统通知未允许，请在系统设置中开启。':'将加入日历，并按设置提前 1 天和 1 小时提醒；已过去的提醒时间会跳过。';
   }
   root.todoDueEditorLoad=value=>{
     original=value;dirty=false;const parsed=parseDue(value);
