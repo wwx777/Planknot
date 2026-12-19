@@ -25,13 +25,20 @@ Planknot 是一款本地优先的 macOS 待办与项目看板应用，适合日�
 
 ## 截图
 
-| 任务看板 | 申请板块 | 日历 |
+| 任务看板 | 申请板块 | AI 会话 |
 | --- | --- | --- |
-| ![任务看板](docs/screenshots/board.png) | ![申请板块](docs/screenshots/intern.png) | ![日历](docs/screenshots/calendar.png) |
+| ![任务看板](docs/screenshots/board.png) | ![申请板块](docs/screenshots/intern.png) | ![AI 会话](docs/screenshots/ai.png) |
 
-| 任务详情 | 专注 | 设置 |
+| 日历 | 任务详情 | 专注 |
 | --- | --- | --- |
-| ![任务详情](docs/screenshots/detail.png) | ![专注](docs/screenshots/focus.png) | ![设置](docs/screenshots/settings.png) |
+| ![日历](docs/screenshots/calendar.png) | ![任务详情](docs/screenshots/detail.png) | ![专注](docs/screenshots/focus.png) |
+
+<details>
+<summary>查看设置页截图</summary>
+
+![设置](docs/screenshots/settings.png)
+
+</details>
 
 ## 快速开始
 

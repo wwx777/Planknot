@@ -86,7 +86,7 @@ function renderProjects(){
   document.querySelector('#project-mobile-nav').innerHTML=boards.map(b=>'<button data-project="'+esc(b.id)+'">'+esc(b.title)+'</button>').join('');
   const panel=document.querySelector('#project-panel');
   const b=boards.find(b=>b.id===activeProject);
-  if(!b){activeProject='';document.body.classList.remove('project-mode');document.querySelector('#page-title').textContent=page==='calendar'?'日程':page==='settings'?'设置':page==='focus'?'专注':'我的看板';bindProjectLinks();return}
+  if(!b){activeProject='';document.body.classList.remove('project-mode');document.querySelector('#page-title').textContent=page==='calendar'?'日程':page==='settings'?'设置':page==='focus'?'专注':page==='ai'?'AI 会话':'我的看板';bindProjectLinks();return}
   document.querySelector('#page-title').textContent=b.title;document.querySelector('#page-eyebrow').textContent='PROJECT BOARD';
   const all=childrenOf(b.id),applied=all.filter(t=>t.submittedAt),waiting=all.filter(isWaiting),interviews=all.filter(t=>!isEnded(t)&&t.stage==='面试中');
   const funnelMatch=isApplicationBoard(b)&&(b.detail||'').match(/看板统计：总投递(\d+)；有回复\/推进中(\d+)；面试中(\d+)；Offer\/已结束(\d+)/);
